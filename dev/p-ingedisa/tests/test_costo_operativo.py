@@ -12,6 +12,7 @@ from costo_operativo import (  # noqa: E402
     calcular_costo_operativo_detalle,
     contratos_en_conflicto,
     costo_base,
+    fraccion_mes_transcurrida,
     hombre_mes_dax,
     horas_por_mes,
     multiplicador_tipologia,
@@ -228,3 +229,42 @@ def test_agrupar_por_proyecto_o_empleado_conserva_el_total():
 def test_suma_con_vacios_grupo_totalmente_vacio():
     assert np.isnan(suma_con_vacios(pd.Series([np.nan, np.nan])))
     assert suma_con_vacios(pd.Series([np.nan, 2.0])) == 2.0
+
+
+# ------------------------------------------------- mes en curso (proporcional)
+EN_CURSO = dict(mes_en_curso=(2026, 12), dias_laborales=21, dias_transcurridos=3)
+
+
+def test_fraccion_3_de_21_solo_en_el_mes_en_curso():
+    f = fraccion_mes_transcurrida(pd.Series(["2026-12-02", "2026-11-10"]), 2026, 12, 21, 3)
+    assert f.iloc[0] == pytest.approx(3 / 21)
+    assert f.iloc[1] == 1.0  # otro mes: completo
+
+
+def test_fraccion_valida_los_dias():
+    with pytest.raises(ValueError):
+        fraccion_mes_transcurrida(pd.Series(["2026-12-02"]), 2026, 12, 0, 0)
+    with pytest.raises(ValueError):
+        fraccion_mes_transcurrida(pd.Series(["2026-12-02"]), 2026, 12, 21, 22)
+
+
+def test_costo_mes_en_curso_un_proyecto_salario_un_millon():
+    c = contratos([(1, "2020-01-01", None, 1_000_000.0, 0.0, "open")])
+    l = lineas([(1, "2026-12-01", 8, 99)])  # tipologia 99 -> multiplicador 1.0
+    costo = calcular_costo_operativo(l, c, **EN_CURSO)
+    assert costo.iloc[0] == pytest.approx(1_000_000 * 3 / 21)  # 142.857, ~143.000
+
+
+def test_costo_mes_en_curso_varios_proyectos_suma_la_fraccion():
+    c = contratos([(1, "2020-01-01", None, 1_000_000.0, 0.0, "open")])
+    l = lineas([(1, "2026-12-01", 8, 99), (1, "2026-12-02", 16, 99), (1, "2026-12-03", 8, 99)])
+    costo = calcular_costo_operativo(l, c, **EN_CURSO)
+    assert costo.sum() == pytest.approx(1_000_000 * 3 / 21)
+
+
+def test_mes_cerrado_igual_con_y_sin_mes_en_curso():
+    c = contratos([(1, "2020-01-01", None, 1_000_000.0, 140.0, "open")])
+    l = lineas([(1, "2026-11-02", 10, 1), (1, "2026-11-20", 30, 1)])
+    sin = calcular_costo_operativo(l, c)
+    con = calcular_costo_operativo(l, c, **EN_CURSO)
+    assert con.tolist() == pytest.approx(sin.tolist())

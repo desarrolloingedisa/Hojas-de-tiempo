@@ -182,26 +182,64 @@ def multiplicador_tipologia(tipologia: pd.Series) -> pd.Series:
     )
 
 
+def fraccion_mes_transcurrida(
+    fechas: pd.Series,
+    anno: int,
+    mes: int,
+    dias_laborales: int,
+    dias_transcurridos: int,
+) -> pd.Series:
+    """Fraccion de dias habiles transcurridos, solo para el mes (anno, mes).
+
+    Los registros de ese mes reciben ``dias_transcurridos / dias_laborales`` (ambos los
+    ingresa el usuario, ya descontando festivos). Los demas meses reciben 1.0.
+    """
+    if dias_laborales <= 0:
+        raise ValueError("dias_laborales debe ser mayor que 0")
+    if not 0 <= dias_transcurridos <= dias_laborales:
+        raise ValueError("dias_transcurridos debe estar entre 0 y dias_laborales")
+    fecha = _fecha_normalizada(fechas)
+    fraccion = pd.Series(1.0, index=fechas.index, name="fraccion_mes")
+    en_curso = (fecha.dt.year == int(anno)) & (fecha.dt.month == int(mes))
+    fraccion[en_curso] = dias_transcurridos / dias_laborales
+    return fraccion
+
+
 def calcular_costo_operativo_detalle(
     df_lineas: pd.DataFrame,
     contratos: pd.DataFrame,
     estados_validos=None,
+    mes_en_curso=None,
+    dias_laborales=None,
+    dias_transcurridos=None,
 ) -> pd.DataFrame:
     """Calcula el costo operativo por registro y devuelve los pasos intermedios.
 
     ``df_lineas`` debe traer el historico completo con las columnas
     ``employee_id``, ``fecha_registro``, ``unit_amount`` y ``x_tipologia``.
     El resultado conserva el indice y el numero de filas de ``df_lineas``.
+
+    ``mes_en_curso=(anno, mes)`` junto con ``dias_laborales`` y ``dias_transcurridos``:
+    el hombre mes de ese mes se multiplica por dias_transcurridos / dias_laborales.
+    Sin ellos (None) no se prorratea nada.
     """
     _validar_columnas(df_lineas, COLUMNAS_LINEAS, "df_lineas")
 
     contrato = salario_bono_a_la_fecha(df_lineas, contratos, estados_validos)
     horas = horas_por_mes(df_lineas)
     hombre_mes = hombre_mes_dax(df_lineas["unit_amount"], horas)
+    if mes_en_curso is None:
+        fraccion = pd.Series(1.0, index=df_lineas.index, name="fraccion_mes")
+    else:
+        anno, mes = mes_en_curso
+        fraccion = fraccion_mes_transcurrida(
+            df_lineas["fecha_registro"], anno, mes, dias_laborales, dias_transcurridos
+        )
+    hombre_mes = (hombre_mes * fraccion).rename("hombre_mes_dax")
     base = costo_base(hombre_mes, contrato["salario_a_la_fecha"], contrato["bono_a_la_fecha"])
     mult = multiplicador_tipologia(df_lineas["x_tipologia"])
 
-    detalle = pd.concat([contrato, horas, hombre_mes, base, mult], axis=1)
+    detalle = pd.concat([contrato, horas, fraccion, hombre_mes, base, mult], axis=1)
     detalle["costo_operativo"] = base * mult
     if len(detalle) != len(df_lineas):
         raise AssertionError("El calculo del costo operativo cambio el numero de filas")
@@ -212,9 +250,14 @@ def calcular_costo_operativo(
     df_lineas: pd.DataFrame,
     contratos: pd.DataFrame,
     estados_validos=None,
+    mes_en_curso=None,
+    dias_laborales=None,
+    dias_transcurridos=None,
 ) -> pd.Series:
     """Costo operativo por registro (NaN cuando DAX devolveria vacio)."""
-    detalle = calcular_costo_operativo_detalle(df_lineas, contratos, estados_validos)
+    detalle = calcular_costo_operativo_detalle(
+        df_lineas, contratos, estados_validos, mes_en_curso, dias_laborales, dias_transcurridos
+    )
     return detalle["costo_operativo"]
 
 
